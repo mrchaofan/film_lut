@@ -1,0 +1,22 @@
+# 虚拟环境
+.venv/
+
+# 图片缓存（可由 prep.py 重建，单份 700MB+）
+cache/
+
+# 中间可视化：每卷每类的验证图，可重跑 val_sheet.py 生成
+reports/film/val/
+
+# 系统与 Python 杂项
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+
+# 已废弃的旧脚本
+src/_archive/
+
+# 训练临时产物
+checkpoints/tmp/
+*.tmp
