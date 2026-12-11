@@ -85,12 +85,28 @@ def interp_ratio(h_deg, table):
     return out
 
 
-def tone(L, a, lift=0.0):
-    """端点固定的 S 曲线：x + a·x(1−x)(2x−1)，0 与 100 不动，只把中段拉开或压平。
-    a > 0 增加对比，a < 0 降低对比，两端不会越界。"""
+# 肩部/趾部：物理模型，不按样本拟合。
+# 这批样本是做过自动色阶的扫描件，曝光归一化后同一卷在不同场景的趾部/肩部估计相差
+# ±20 L，远大于组内中位（−5…+5 L），学出来的是场景与扫描噪声，所以改用模型：
+# 负片宽容度大，高光从 knee 起按二次曲线压缩，knee 处斜率连续、纯白落到 ~95（不截断）；
+# 暗部轻微抬升模拟片基；反转片宽容度窄，肩部更轻、暗部不抬。
+SHAPE = {"Velvia 50": (86.0, 0.06, 0.0)}          # film: (knee, 肩部强度 w, 趾部抬升)
+SHAPE_DEFAULT = (78.0, 0.22, 1.0)
+
+
+def tone(L, a, lift=0.0, shape=None):
+    """端点固定的 S 曲线 + 肩部/趾部。
+    S 曲线 x + a·x(1−x)(2x−1)，0 与 100 不动，只把中段拉开或压平；
+    肩部在 knee 以上减去 w·(L−knee)²/(100−knee)，斜率 1−2w(L−knee)/(100−knee) 在
+    w<0.5 时恒正，纯白压到 100−w(100−knee)，不会截断。"""
     x = (L / 100).clamp(0, 1)
     y = x + a * x * (1 - x) * (2 * x - 1)
     L2 = 100 * y
+    knee, w, toe = shape or SHAPE_DEFAULT
+    over = (L2 - knee).clamp_min(0)
+    L2 = L2 - w * over ** 2 / (100 - knee)
+    if toe:
+        L2 = L2 + toe * (1 - (L2 / 25.0).clamp(0, 1)) ** 2
     if lift:
         L2 = L2 + lift * (1 - (L2 / 100).clamp(0, 1)) ** 2
     return L2
@@ -98,7 +114,7 @@ def tone(L, a, lift=0.0):
 
 def transform(lab, g, s, da=0.0, db=0.0, sig=None, lift=0.0, sig_name=None):
     L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
-    L2 = tone(L, s, lift)
+    L2 = tone(L, s, lift, SHAPE.get(sig_name))
     fade = (L2 / 12.0).clamp(0, 1)          # 近黑处彩度收敛到 0，避免溢出到负 RGB
     if sig is None:
         return torch.stack([L2, a * g * fade + da, b * g * fade + db], -1)
@@ -183,7 +199,7 @@ def main():
         tC, tK = base["C"] + C_OFF[f], base["contrast"] + K_OFF[f]
         sig = PORTRA_SIG if f in WARM else None
         lift = LIFT.get(f, 0.0)
-        lo, hi = -0.45, 0.95                      # 对比度由 S 曲线强度 a 决定
+        lo, hi = -0.45, 0.95                      # 对比度由 S 曲线强度 a 决定；a≥1 时末端斜率反转
         for _ in range(14):
             s = (lo + hi) / 2
             if metrics(lib, adjust_lut(A0, 1.0, s, 0, 0, sig, lift, f), ids)["contrast"] < tK:
@@ -212,9 +228,11 @@ def main():
         B = adjust_lut(A0, g, s, da, db, sig, lift, f)
         out[f] = (g, s, B)
         m = metrics(lib, B, ids)
+        yy = tone(torch.linspace(0, 100, 501), s, lift, SHAPE.get(f))
+        mono = bool((yy[1:] - yy[:-1]).min() > 0)
         print(f"{f:22s} g={g:.2f} s={s:.2f}  C {m['C']:5.2f}（目标 {tC:5.2f}）  "
               f"对比度 {m['contrast']:5.2f}（目标 {tK:5.2f}）  a {m['a']:+.2f} b {m['b']:+.2f}"
-              f"  |ΔRGB| {m['delta']*255:4.1f}")
+              f"  |ΔRGB| {m['delta']*255:4.1f}  曲线{'单调' if mono else '非单调!'} 顶点 {yy[-1]:.1f}")
 
     print("\n排序核对：")
     vC = {f: metrics(lib, out[f][2], ids)["C"] for f in films}
